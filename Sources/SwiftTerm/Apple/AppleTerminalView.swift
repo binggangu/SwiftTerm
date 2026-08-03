@@ -334,10 +334,14 @@ extension TerminalView {
                 return nativeBackgroundColor
             }
         case .defaultInvertedColor:
+            // Nebula patch: render inverse (SGR 7 / DECSCNM) with true swap
+            // semantics — a default color in the opposite slot resolves to the
+            // other native color, matching xterm/iTerm2 — instead of a
+            // per-channel inverseColor() of the native colors.
             if isFg {
-                return nativeForegroundColor.inverseColor()
+                return nativeBackgroundColor
             } else {
-                return nativeBackgroundColor.inverseColor()
+                return nativeForegroundColor
             }
         case .ansi256(let ansi):
             var midx: Int
