@@ -839,6 +839,7 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     }
     
     open func bufferActivated(source: Terminal) {
+        resetSubRowOffset()
         updateScroller ()
     }
     
@@ -2390,7 +2391,10 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
         }
         let displayBuffer = terminal.displayBuffer
         let col = Int (point.x / cellDimension.width)
-        let row = Int ((frame.height-point.y) / cellDimension.height)
+        let subRowOffset = effectiveSubRowOffset
+        let row = subRowOffset > 0
+            ? Int (floor ((frame.height-point.y-subRowOffset) / cellDimension.height))
+            : Int ((frame.height-point.y) / cellDimension.height)
         let colValue = min (max (0, col), terminal.cols-1)
         let bufferRow = row + displayBuffer.yDisp
         let maxRow = max (0, displayBuffer.lines.count - 1)
@@ -2721,6 +2725,105 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
         didSet { scrollSensitivity = max(0.05, scrollSensitivity) }
     }
 
+    /// Enables pixel-granular ("smooth") scrolling of the scrollback for
+    /// precise (trackpad / Magic Mouse) scroll events. When enabled, the
+    /// viewport can rest between rows: the top row is partially pushed down
+    /// and the row above it peeks in, instead of the content snapping a whole
+    /// line at a time. Classic mouse-wheel notches, the alternate screen and
+    /// mouse-reporting applications keep the line-based behavior. Set to
+    /// `false` to restore the upstream line-granular behavior.
+    public var smoothScrolling: Bool = true {
+        didSet {
+            if !smoothScrolling {
+                resetSubRowOffset()
+            }
+        }
+    }
+
+    /// Points by which the viewport is shifted toward older content beyond
+    /// `yDisp`, in `0..<cellHeight`. Only meaningful while the user is scrolled
+    /// into the scrollback; read through `effectiveSubRowOffset`.
+    var subRowOffset: CGFloat = 0
+
+    /// The sub-row offset renderers should apply this frame. Collapses to 0
+    /// whenever the stored value cannot be honored (smooth scrolling off,
+    /// alternate screen, no row above the viewport, stale value after a font
+    /// change), so a leftover offset can never misplace content.
+    var effectiveSubRowOffset: CGFloat {
+        guard smoothScrolling, subRowOffset > 0,
+              let cellHeight = cellDimension?.height, subRowOffset < cellHeight,
+              !terminal.isDisplayBufferAlternate,
+              terminal.displayBuffer.yDisp > 0 else {
+            return 0
+        }
+        return subRowOffset
+    }
+
+    /// Drops any sub-row offset and repaints if one was showing. Also resyncs
+    /// the user-scrolling state: an offset on the last page forces it on, so
+    /// clearing the offset must give output-following back.
+    func resetSubRowOffset() {
+        guard subRowOffset != 0 else { return }
+        let wasVisible = effectiveSubRowOffset != 0
+        subRowOffset = 0
+        let displayBuffer = terminal.displayBuffer
+        updateUserScrollingState(for: displayBuffer.yDisp, in: displayBuffer)
+        if wasVisible {
+            redrawForSubRowOffsetChange()
+        }
+    }
+
+    func redrawForSubRowOffsetChange() {
+#if canImport(MetalKit)
+        if metalView != nil {
+            requestMetalDisplay()
+        } else {
+            needsDisplay = true
+        }
+#else
+        needsDisplay = true
+#endif
+        updateCursorPosition()
+    }
+
+    /// Scrolls the scrollback by `delta` points (positive = toward older
+    /// content), keeping the fractional remainder as a sub-row offset.
+    func smoothScroll(by delta: CGFloat, cellHeight: CGFloat) {
+        let displayBuffer = terminal.displayBuffer
+        let maxRow = max(0, displayBuffer.lines.count - displayBuffer.rows)
+        let scale = max(1, backingScaleFactor())
+        // Pixel position of the viewport top within the whole buffer.
+        var position = CGFloat(displayBuffer.yDisp) * cellHeight - effectiveSubRowOffset
+        position -= delta
+        position = min(max(position, 0), CGFloat(maxRow) * cellHeight)
+        // Snap to device pixels so glyphs stay crisp at rest.
+        position = (position * scale).rounded() / scale
+
+        var row = Int((position / cellHeight).rounded(.up))
+        var offset = CGFloat(row) * cellHeight - position
+        let halfPixel = 0.5 / scale
+        if offset < halfPixel {
+            offset = 0
+        } else if offset > cellHeight - halfPixel {
+            row -= 1
+            offset = 0
+        }
+        row = min(max(row, 0), maxRow)
+        if row == 0 {
+            offset = 0
+        }
+
+        let rowChanged = row != displayBuffer.yDisp
+        let offsetChanged = offset != subRowOffset
+        subRowOffset = offset
+        if rowChanged {
+            scrollTo(row: row, notifyAccessibility: true, resetSubRowOffset: false)
+        } else if offsetChanged {
+            scrollTo(row: row, notifyAccessibility: false, resetSubRowOffset: false)
+            redrawForSubRowOffsetChange()
+        }
+    }
+
     public override func scrollWheel(with event: NSEvent) {
         // Preserves the previous `deltaY == 0` early exit, restated against the
         // delta this method now reads. Without it a zero delta would fall into
@@ -2729,6 +2832,14 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
             return
         }
         guard let cellHeight = cellDimension?.height, cellHeight > 0 else {
+            return
+        }
+
+        let mouseReportingActive = allowMouseReporting && !shiftBypassesMouseReporting(for: event) && terminal.mouseMode != .off
+        if smoothScrolling && event.hasPreciseScrollingDeltas && !mouseReportingActive
+            && !terminal.isDisplayBufferAlternate && canScroll {
+            scrollAccumulator = 0
+            smoothScroll(by: event.scrollingDeltaY * scrollSensitivity, cellHeight: cellHeight)
             return
         }
 
@@ -2918,6 +3029,10 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
         let viewportEnd = displayBuffer.yDisp + displayBuffer.rows
         
         if realCaret >= viewportEnd || realCaret < displayBuffer.yDisp {
+            scrollTo (row: displayBuffer.yBase)
+        } else if subRowOffset != 0 {
+            // Resting between rows on the last page would leave the prompt
+            // partially clipped while typing; settle back onto the grid.
             scrollTo (row: displayBuffer.yBase)
         }
     }

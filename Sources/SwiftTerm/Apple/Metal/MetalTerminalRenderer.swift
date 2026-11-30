@@ -168,6 +168,9 @@ struct CacheSignature: Hashable {
     let viewWidth: Double
     let viewHeight: Double
     let yDisp: Int
+    /// macOS smooth-scroll sub-row offset; row vertices bake it in, so a change
+    /// invalidates the row cache exactly like a `yDisp` change does.
+    let subRowOffset: Double
     let rows: Int
     let cols: Int
     let fontName: String
@@ -183,6 +186,9 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
 #endif
     private weak var terminalView: TerminalView?
     private weak var view: MTKView?
+    /// Smooth-scroll sub-row offset (points) sampled once per frame build, so
+    /// every row and the cursor of a frame use the same value. Always 0 off macOS.
+    private var frameSubRowOffset: CGFloat = 0
     private let device: MTLDevice
     private let commandQueue: MTLCommandQueue
     private let textPipeline: MTLRenderPipelineState
@@ -604,6 +610,9 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
                             cursorGlyphVerticesColor: [])
         }
         pruneKittyTextureCache()
+#if os(macOS)
+        frameSubRowOffset = terminalView.effectiveSubRowOffset
+#endif
         let buffer = terminalView.terminal.displayBuffer
         let cellWidth = terminalView.cellDimension.width
         let cellHeight = terminalView.cellDimension.height
@@ -645,6 +654,7 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
                                        viewWidth: Double(terminalView.bounds.width),
                                        viewHeight: Double(terminalView.bounds.height),
                                        yDisp: visibleDisp,
+                                       subRowOffset: Double(frameSubRowOffset),
                                        rows: buffer.rows,
                                        cols: buffer.cols,
                                        fontName: terminalView.fontSet.normal.fontName,
@@ -834,8 +844,11 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
         }
         return (firstRow, lastRow, firstRow)
         #else
-        let firstRow = buffer.yDisp
-        let lastRow = min(buffer.lines.count - 1, buffer.yDisp + buffer.rows - 1)
+        // While smooth-scrolled between rows, the row above yDisp peeks in at
+        // the top and the row after the last one shows at the bottom.
+        let extra = frameSubRowOffset > 0 ? 1 : 0
+        let firstRow = max(0, buffer.yDisp - extra)
+        let lastRow = min(buffer.lines.count - 1, buffer.yDisp + buffer.rows - 1 + extra)
         if firstRow > lastRow {
             return nil
         }
@@ -885,7 +898,7 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
         let line = buffer.lines[row]
         let renderMode = line.renderMode
         let lineOffset = cellHeight * CGFloat(row - yDisp + 1)
-        let lineOrigin = CGPoint(x: 0, y: terminalView.bounds.height - lineOffset)
+        let lineOrigin = CGPoint(x: 0, y: terminalView.bounds.height - lineOffset - frameSubRowOffset)
         let rowBase = lineOrigin.y + cellHeight
         let lineInfo = terminalView.buildAttributedString(row: row, line: line, cols: buffer.cols)
         let shapedSegments = buildShapedSegments(lineInfo.segments, terminalView: terminalView)
@@ -2150,7 +2163,7 @@ final class MetalTerminalRenderer: NSObject, MTKViewDelegate {
             return ([], [], [])
         }
         let lineOffset = cellHeight * CGFloat(cursorRow - yDisp + 1)
-        let lineOrigin = CGPoint(x: 0, y: terminalView.bounds.height - lineOffset)
+        let lineOrigin = CGPoint(x: 0, y: terminalView.bounds.height - lineOffset - frameSubRowOffset)
         let lineOriginPx = CGPoint(x: lineOrigin.x * scale, y: lineOrigin.y * scale)
         let cellWidthPx = cellWidth * scale
         let cellHeightPx = cellHeight * scale

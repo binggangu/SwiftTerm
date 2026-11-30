@@ -143,6 +143,9 @@ extension TerminalView {
     // This is invoked when the font changes to recompute state
     func resetFont()
     {
+        #if os(macOS)
+        resetSubRowOffset()
+        #endif
         resetCaches()
         self.cellDimension = computeFontDimensions ()
         if (frame.width > 0) && (frame.height > 0) {
@@ -232,6 +235,9 @@ extension TerminalView {
         if newCols != terminal.cols || newRows != terminal.rows {
             selection.active = false
             terminal.resize (cols: newCols, rows: newRows)
+            #if os(macOS)
+            resetSubRowOffset()
+            #endif
             
             // These used to be outside
             accessibility.invalidate ()
@@ -1281,8 +1287,18 @@ extension TerminalView {
         // On Mac, we are drawing the terminal buffer
         let cellHeight = cellDimension.height
         let boundsMaxY = bounds.maxY
-        let firstRow = displayBuffer.yDisp+Int ((boundsMaxY-dirtyRect.maxY)/cellHeight)
-        let lastRow = displayBuffer.yDisp+Int((boundsMaxY-dirtyRect.minY)/cellHeight)
+        // Smooth scrolling: rows are shifted down by the sub-row offset, so the
+        // row above yDisp peeks in at the top and one more row may show below.
+        let subRowOffset = bufferOffset == displayBuffer.yDisp ? effectiveSubRowOffset : 0
+        let firstRow: Int
+        let lastRow: Int
+        if subRowOffset > 0 {
+            firstRow = displayBuffer.yDisp+Int (floor ((boundsMaxY-dirtyRect.maxY-subRowOffset)/cellHeight))
+            lastRow = displayBuffer.yDisp+Int (floor ((boundsMaxY-dirtyRect.minY-subRowOffset)/cellHeight))
+        } else {
+            firstRow = displayBuffer.yDisp+Int ((boundsMaxY-dirtyRect.maxY)/cellHeight)
+            lastRow = displayBuffer.yDisp+Int((boundsMaxY-dirtyRect.minY)/cellHeight)
+        }
         #endif
 
         let isAltBuffer = terminal.isCurrentBufferAlternate
@@ -1313,7 +1329,11 @@ extension TerminalView {
             }
             let renderMode = displayBuffer.lines [row].renderMode
             let lineOffset = calcLineOffset(forRow: row)
+            #if os(macOS)
+            let lineOrigin = CGPoint(x: 0, y: frame.height - lineOffset - subRowOffset)
+            #else
             let lineOrigin = CGPoint(x: 0, y: frame.height - lineOffset)
+            #endif
 
             switch renderMode {
             case .single:
@@ -1670,9 +1690,11 @@ extension TerminalView {
         }
         
 #if os(macOS)
-        // Fills gaps at the end with the default terminal background
+        // Fills gaps at the end with the default terminal background. While
+        // offset by smooth scrolling a row is drawn into this strip, so skip it
+        // (the strip was already cleared above).
         let box = CGRect (x: 0, y: 0, width: bounds.width, height: bounds.height.truncatingRemainder(dividingBy: cellHeight))
-        if dirtyRect.intersects(box) {
+        if subRowOffset == 0 && dirtyRect.intersects(box) {
             nativeBackgroundColor.setFill()
             context.fill ([box])
         }
@@ -1779,6 +1801,7 @@ extension TerminalView {
 
         #if os(macOS)
         let baseLine = frame.height
+        let regionSubRowOffset = effectiveSubRowOffset
         var region = CGRect (x: 0,
                              y: baseLine - (cellDimension.height + CGFloat(rowEnd) * cellDimension.height),
                              width: frame.width,
@@ -1798,6 +1821,10 @@ extension TerminalView {
             let extra = cellDimension.height
             let newY = max (0, region.origin.y - extra)
             region = CGRect (x: 0, y: newY, width: frame.width, height: region.maxY - newY)
+        }
+        if regionSubRowOffset > 0 {
+            // Row bands are shifted by the smooth-scroll offset; repaint everything.
+            region = bounds
         }
 #if canImport(MetalKit)
         if metalView != nil {
@@ -1887,7 +1914,7 @@ extension TerminalView {
         let lineOrigin = CGPoint(x: 0, y: offset)
         #else
         let offset = (cellDimension.height * (CGFloat(buffer.y-(buffer.yDisp-buffer.yBase)+1)))
-        let lineOrigin = CGPoint(x: 0, y: frame.height - offset)
+        let lineOrigin = CGPoint(x: 0, y: frame.height - offset - effectiveSubRowOffset)
         #endif
         let charUnderCursor = buffer.lines [vy][buffer.x]
         // Span the caret across the full character so a block cursor covers a
@@ -2056,24 +2083,47 @@ extension TerminalView {
         if newScrollPosition != oldPosition {
             scrollTo(row: newScrollPosition)
         } else {
+#if os(macOS)
+            // An absolute positioning request lands on a row boundary.
+            resetSubRowOffset()
+#endif
             updateUserScrollingState(for: newScrollPosition, in: displayBuffer)
         }
     }
 
-    private func updateUserScrollingState(for row: Int, in displayBuffer: Buffer) {
+    func updateUserScrollingState(for row: Int, in displayBuffer: Buffer) {
         let maxScrollback = max(0, displayBuffer.lines.count - displayBuffer.rows)
-        let isUserScrolling = row < maxScrollback
+        var isUserScrolling = row < maxScrollback
+#if os(macOS)
+        // Resting between rows on the last page still counts as scrolled back,
+        // otherwise new output would yank the viewport while it is offset.
+        if subRowOffset > 0 {
+            isUserScrolling = true
+        }
+#endif
         userScrolling = isUserScrolling
         terminal.userScrolling = isUserScrolling
     }
     
     public func scrollTo (row: Int, notifyAccessibility: Bool = true)
     {
+        scrollTo(row: row, notifyAccessibility: notifyAccessibility, resetSubRowOffset: true)
+    }
+
+    /// `resetSubRowOffset: false` is used by macOS smooth scrolling, which sets
+    /// the sub-row offset itself; every other caller lands on a row boundary.
+    func scrollTo (row: Int, notifyAccessibility: Bool, resetSubRowOffset: Bool)
+    {
         let displayBuffer = terminal.displayBuffer
         let maxScrollback = max(0, displayBuffer.lines.count - displayBuffer.rows)
         let targetRow = max(0, min(row, maxScrollback))
 #if os(iOS) || os(visionOS)
         resetManualScrollOffsetWithinRow()
+#endif
+#if os(macOS)
+        if resetSubRowOffset {
+            self.resetSubRowOffset()
+        }
 #endif
         updateUserScrollingState(for: targetRow, in: displayBuffer)
 
