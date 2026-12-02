@@ -698,6 +698,16 @@ open class TerminalView: NSView, NSTextInputClient, NSUserInterfaceValidations, 
     /// Controls weather to use high ansi colors, if false terminal will use bold text instead of high ansi colors
     public var useBrightColors: Bool = true
 
+    /// Nebula patch: minimum WCAG contrast ratio enforced between a cell's
+    /// foreground and background (1 disables, matching upstream). Selected
+    /// text, the caret and identical fg/bg pairs are not adjusted.
+    public var minimumContrast: CGFloat = 1 {
+        didSet {
+            guard minimumContrast != oldValue else { return }
+            colorsChanged()
+        }
+    }
+
     /// When true, block element (U+2580-U+259F) and box drawing (U+2500-U+257F) characters use custom rendering.
     public var customBlockGlyphs: Bool = true {
         didSet {

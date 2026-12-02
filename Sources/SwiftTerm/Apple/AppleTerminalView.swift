@@ -577,6 +577,14 @@ extension TerminalView {
         if flags.contains (.dim) {
             fgColor = fgColor.dimmedColor (towards: bgColor)
         }
+        // Nebula patch: minimum contrast runs after dimming (dim cells use a
+        // reduced target) and is cached with the attribute like everything else.
+        if minimumContrast > 1 {
+            let target = flags.contains (.dim)
+                ? max (1, minimumContrast * MinimumContrast.dimTargetFactor)
+                : minimumContrast
+            fgColor = MinimumContrast.ensure (fg: fgColor, bg: bgColor, target: target)
+        }
         var nsattr: [NSAttributedString.Key:Any] = [
             .font: tf,
             .foregroundColor: fgColor,
