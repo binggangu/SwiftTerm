@@ -19,6 +19,10 @@ import SwiftUI
 
 let SwiftTermUnderlineStyleKey = NSAttributedString.Key("SwiftTermUnderlineStyle")
 
+/// Fraction of the foreground kept when rendering SGR 2 (dim/faint) text; the
+/// rest blends toward the cell background. Nebula patch: upstream used 0.5.
+let dimForegroundWeight: CGFloat = 0.7
+
 #if os(iOS) || os(visionOS)
 import UIKit
 typealias TTColor = UIColor
@@ -354,7 +358,9 @@ extension TerminalView {
             // if high - bright colors are enabled we will represent bold text by using more intense colors
             // otherwise we will reduce colors but use bold fonts
             if useBrightColors {
-                midx = ansi < 7 ? (Int (ansi) + (isBold ? 8 : 0)) : Int (ansi)
+                // Nebula patch: upstream used `ansi < 7`, so bold white (SGR 1;37)
+                // never brightened to ANSI 15 unlike xterm/iTerm2.
+                midx = ansi < 8 ? (Int (ansi) + (isBold ? 8 : 0)) : Int (ansi)
             } else {
                 midx = ansi > 7 ? (Int (ansi) - 8) : Int(ansi)
             }

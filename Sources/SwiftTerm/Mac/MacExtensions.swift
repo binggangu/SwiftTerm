@@ -33,8 +33,11 @@ extension NSColor {
     }
 
     /// Returns a dimmed version of the color (SGR 2 faint/dim attribute) by
-    /// blending 50 % toward `background`. The result is fully opaque so that
-    /// adjacent box-drawing characters tile without visible seams.
+    /// keeping `dimForegroundWeight` of the foreground and blending the rest
+    /// toward `background`. The result is fully opaque so that adjacent
+    /// box-drawing characters tile without visible seams.
+    /// Nebula patch: upstream blended 50 %, which left dim gray text (e.g.
+    /// `\e[2;90m`) below 2:1 contrast on every dark theme.
     func dimmedColor (towards background: NSColor) -> NSColor {
         guard let fg = self.usingColorSpace(.sRGB),
               let bg = background.usingColorSpace(.sRGB) else {
@@ -44,8 +47,9 @@ extension NSColor {
         fg.getRed(&fRed, green: &fGreen, blue: &fBlue, alpha: &fAlpha)
         var bRed: CGFloat = 0.0, bGreen: CGFloat = 0.0, bBlue: CGFloat = 0.0, bAlpha: CGFloat = 1.0
         bg.getRed(&bRed, green: &bGreen, blue: &bBlue, alpha: &bAlpha)
+        let w = dimForegroundWeight
         let cg = CGColor(colorSpace: Self.srgbColorSpace,
-                         components: [(fRed + bRed) * 0.5, (fGreen + bGreen) * 0.5, (fBlue + bBlue) * 0.5, fAlpha])!
+                         components: [fRed * w + bRed * (1 - w), fGreen * w + bGreen * (1 - w), fBlue * w + bBlue * (1 - w), fAlpha])!
         return NSColor(cgColor: cg)!
     }
 

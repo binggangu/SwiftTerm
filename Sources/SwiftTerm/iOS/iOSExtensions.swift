@@ -33,9 +33,10 @@ extension UIColor {
         self.getRed(&fRed, green: &fGreen, blue: &fBlue, alpha: &fAlpha)
         var bRed: CGFloat = 0.0, bGreen: CGFloat = 0.0, bBlue: CGFloat = 0.0, bAlpha: CGFloat = 1.0
         background.getRed(&bRed, green: &bGreen, blue: &bBlue, alpha: &bAlpha)
-        return UIColor (red: (fRed + bRed) * 0.5,
-                        green: (fGreen + bGreen) * 0.5,
-                        blue: (fBlue + bBlue) * 0.5,
+        let w = dimForegroundWeight
+        return UIColor (red: fRed * w + bRed * (1 - w),
+                        green: fGreen * w + bGreen * (1 - w),
+                        blue: fBlue * w + bBlue * (1 - w),
                         alpha: fAlpha)
     }
 
